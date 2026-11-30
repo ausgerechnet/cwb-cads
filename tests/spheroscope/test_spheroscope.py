@@ -382,6 +382,21 @@ def test_query_diff_categories(client, auth):
                     if same == 'span':
                         assert line['category'] in ['identical', 'anchors']
 
+                # slots: compared by name, spans within the respective match
+                assert set(line['slots']) == {'verb', 'rest'}
+                for name, slot in line['slots'].items():
+                    for side in ['A', 'B']:
+                        if slot[side] is not None:
+                            assert line[side]['match'] <= slot[side][0] <= slot[side][1] <= line[side]['matchend']
+                    if line['category'] in ['only_A', 'only_B']:
+                        assert slot['category'] in [line['category'], None]
+                    if line['category'] == 'identical':
+                        assert slot['category'] == 'identical'
+
+            # slot counts refer to all lines
+            for name in ['verb', 'rest']:
+                assert sum(diff.json['counts_slots'][name].values()) == len(lines)
+
         # the queries differ: "er" only in A, "wir" only in B
         default = client.get(url_for('spheroscope.slot_query.diff', id1=ids[0], id2=ids[1]), headers=auth_header)
         assert default.json['counts']['only_A'] > 0 and default.json['counts']['only_B'] > 0

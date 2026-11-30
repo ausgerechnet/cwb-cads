@@ -1,7 +1,8 @@
 from pandas import DataFrame
 
-from cads.spheroscope.slot_query import (categorise_pair, diff_matches,
-                                         pair_matches)
+from cads.spheroscope.slot_query import (categorise_pair, categorise_spans,
+                                         count_slot_categories, diff_matches,
+                                         diff_slots, pair_matches, slot_span)
 
 
 def matches(spans, anchors=None):
@@ -123,3 +124,76 @@ def test_empty():
 
     assert categories(df_a, df_b) == [(10, 15, 'only_A')]
     assert categories(df_b, df_b) == []
+
+
+def test_categorise_spans():
+
+    assert categorise_spans((10, 15), (10, 15)) == 'identical'
+    assert categorise_spans((10, 15), (11, 15)) == 'near'
+    assert categorise_spans((10, 15), (8, 16)) == 'extended'
+    assert categorise_spans((10, 15), (12, 14)) == 'reduced'
+    assert categorise_spans((10, 15), (13, 20)) == 'shifted'
+    assert categorise_spans((10, 15), (17, 20)) == 'moved'
+    # spans that do not overlap but are within the tolerance are near
+    assert categorise_spans((10, 10), (11, 11)) == 'near'
+    assert categorise_spans((10, 10), (11, 11), tolerance=0) == 'moved'
+    # touching is not overlapping
+    assert categorise_spans((10, 15), (16, 22)) == 'moved'
+    assert categorise_spans((10, 15), (15, 22)) == 'shifted'
+
+
+def test_slot_span():
+
+    record = {'match': 10, 'matchend': 20, 'anchors': {'0': 12, '1': 15, '2': -1}}
+
+    assert slot_span(record, {'slot': 's', 'start': 'match', 'end': '0'}) == (10, 12)
+    assert slot_span(record, {'slot': 's', 'start': '1', 'end': 'matchend'}) == (15, 20)
+    # anchor not set
+    assert slot_span(record, {'slot': 's', 'start': '2', 'end': 'matchend'}) is None
+    # anchor not in query
+    assert slot_span(record, {'slot': 's', 'start': '5', 'end': 'matchend'}) is None
+    # empty slot (start > end)
+    assert slot_span(record, {'slot': 's', 'start': '1', 'end': '0'}) is None
+
+
+def test_diff_slots_by_name():
+
+    # B renumbers the anchors: slots are compared by name
+    slots_a = [{'slot': 'speaker', 'start': 'match', 'end': '0'},
+               {'slot': 'content', 'start': '1', 'end': 'matchend'}]
+    slots_b = [{'slot': 'content', 'start': '3', 'end': 'matchend'},
+               {'slot': 'speaker', 'start': 'match', 'end': '0'},
+               {'slot': 'new', 'start': '4', 'end': '4'}]
+    a = {'match': 10, 'matchend': 20, 'anchors': {'0': 11, '1': 14}}
+    b = {'match': 10, 'matchend': 20, 'anchors': {'0': 11, '3': 15, '4': 18}}
+
+    slots = diff_slots(a, b, slots_a, slots_b)
+    assert list(slots) == ['speaker', 'content', 'new']
+    assert slots['speaker'] == {'A': [10, 11], 'B': [10, 11], 'category': 'identical'}
+    assert slots['content'] == {'A': [14, 20], 'B': [15, 20], 'category': 'near'}
+    assert slots['new'] == {'A': None, 'B': [18, 18], 'category': 'only_B'}
+
+    # unpaired lines
+    assert diff_slots(a, None, slots_a, slots_b)['content']['category'] == 'only_A'
+    assert diff_slots(a, None, slots_a, slots_b)['new']['category'] is None
+    assert diff_slots(None, b, slots_a, slots_b)['speaker']['category'] == 'only_B'
+
+
+def test_diff_matches_slots():
+
+    slots = [{'slot': 'verb', 'start': '0', 'end': '0'},
+             {'slot': 'rest', 'start': '1', 'end': 'matchend'}]
+    df_a = matches([(10, 15), (20, 25), (30, 35)], [{0: 11, 1: 12}, {0: 21, 1: 22}, {0: 31, 1: 32}])
+    df_b = matches([(10, 15), (20, 25), (40, 45)], [{0: 11, 1: 12}, {0: 24, 1: 25}, {0: 41, 1: 42}])
+
+    df = diff_matches(df_a, df_b, slots_a=slots, slots_b=slots)
+    assert [s['verb']['category'] for s in df['slots']] == ['identical', 'moved', 'only_A', 'only_B']
+    assert [s['rest']['category'] for s in df['slots']] == ['identical', 'reduced', 'only_A', 'only_B']
+
+    counts = count_slot_categories(df, slots, slots)
+    assert counts['verb']['moved'] == 1
+    assert counts['rest']['reduced'] == 1
+    assert sum(counts['verb'].values()) == len(df)
+
+    # without slots
+    assert diff_matches(df_a, df_b)['slots'].to_list() == [{}] * 4

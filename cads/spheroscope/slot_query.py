@@ -207,6 +207,32 @@ def pair_matches(df_a, df_b, same='start'):
     raise ValueError(f"unknown matching rule '{same}'")
 
 
+SLOT_DIFF_CATEGORIES = ['identical', 'near', 'extended', 'reduced', 'shifted', 'moved', 'only_A', 'only_B']
+
+
+def categorise_spans(a, b, tolerance=1):
+    """Categorises two paired spans (start, end), both positions inclusive:
+    identical, near, extended, reduced, shifted (overlapping, neither
+    contains the other), moved (not overlapping and not near)
+
+    """
+
+    delta_start = b[0] - a[0]
+    delta_end = b[1] - a[1]
+
+    if delta_start == 0 and delta_end == 0:
+        return 'identical'
+    if abs(delta_start) <= tolerance and abs(delta_end) <= tolerance:
+        return 'near'
+    if delta_start <= 0 and delta_end >= 0:
+        return 'extended'
+    if delta_start >= 0 and delta_end <= 0:
+        return 'reduced'
+    if a[0] <= b[1] and b[0] <= a[1]:
+        return 'shifted'
+    return 'moved'
+
+
 def categorise_pair(a, b, tolerance=1):
     """Categorises a pair of matches (dictionaries with keys match, matchend, anchors)"""
 
@@ -215,18 +241,62 @@ def categorise_pair(a, b, tolerance=1):
     if b is None:
         return 'only_A'
 
-    delta_match = b['match'] - a['match']
-    delta_matchend = b['matchend'] - a['matchend']
+    category = categorise_spans((a['match'], a['matchend']), (b['match'], b['matchend']), tolerance)
+    if category == 'identical' and a['anchors'] != b['anchors']:
+        return 'anchors'
 
-    if delta_match == 0 and delta_matchend == 0:
-        return 'identical' if a['anchors'] == b['anchors'] else 'anchors'
-    if abs(delta_match) <= tolerance and abs(delta_matchend) <= tolerance:
-        return 'near'
-    if delta_match <= 0 and delta_matchend >= 0:
-        return 'extended'
-    if delta_match >= 0 and delta_matchend <= 0:
-        return 'reduced'
-    return 'shifted'
+    return category
+
+
+def slot_span(record, slot):
+    """Returns the span (start, end) of a slot ({slot, start, end}) in a match
+    record, or None if one of its anchors is not set or start > end
+
+    """
+
+    def position(key):
+        if key in ['match', 'matchend']:
+            return record[key]
+        return record['anchors'].get(str(key))
+
+    start, end = position(slot['start']), position(slot['end'])
+    if start is None or end is None or start < 0 or end < 0 or start > end:
+        return None
+
+    return (start, end)
+
+
+def diff_slots(a, b, slots_a, slots_b, tolerance=1):
+    """Compares the slots of a pair of matches (match records or None).
+
+    Slots are identified by name and resolved with the definitions of the
+    respective query. Returns {name: {A: [start, end] or None, B: …, category}};
+    category is None if the slot is defined in neither match.
+
+    """
+
+    defs_a = {s['slot']: s for s in slots_a or []}
+    defs_b = {s['slot']: s for s in slots_b or []}
+
+    result = dict()
+    for name in dict.fromkeys(list(defs_a) + list(defs_b)):
+        span_a = slot_span(a, defs_a[name]) if a is not None and name in defs_a else None
+        span_b = slot_span(b, defs_b[name]) if b is not None and name in defs_b else None
+        if span_a is None and span_b is None:
+            category = None
+        elif span_b is None:
+            category = 'only_A'
+        elif span_a is None:
+            category = 'only_B'
+        else:
+            category = categorise_spans(span_a, span_b, tolerance)
+        result[name] = {
+            'A': list(span_a) if span_a else None,
+            'B': list(span_b) if span_b else None,
+            'category': category
+        }
+
+    return result
 
 
 def match_records(df):
@@ -244,12 +314,12 @@ def match_records(df):
     } for row in df.to_dict('records')]
 
 
-def diff_matches(df_a, df_b, same='start', tolerance=1):
+def diff_matches(df_a, df_b, same='start', tolerance=1, slots_a=None, slots_b=None):
     """Compares the matches of two queries.
 
     Returns a DataFrame with one row per pair of matches (or unpaired match)
     and columns match, matchend, context, contextend (spanning both matches),
-    category, A, B (match records or None), delta (or None).
+    category, A, B (match records or None), delta (or None), slots (see diff_slots).
     """
 
     records_a = match_records(df_a.reset_index(drop=True))
@@ -276,10 +346,24 @@ def diff_matches(df_a, df_b, same='start', tolerance=1):
             'category': categorise_pair(a, b, tolerance),
             'A': a,
             'B': b,
-            'delta': delta
+            'delta': delta,
+            'slots': diff_slots(a, b, slots_a, slots_b, tolerance)
         })
 
-    return DataFrame(rows, columns=['match', 'matchend', 'context', 'contextend', 'category', 'A', 'B', 'delta'])
+    return DataFrame(rows, columns=['match', 'matchend', 'context', 'contextend', 'category', 'A', 'B', 'delta', 'slots'])
+
+
+def count_slot_categories(df, slots_a, slots_b):
+    """Counts the diff categories of each slot: {name: {category: count}}"""
+
+    names = dict.fromkeys(s['slot'] for s in (slots_a or []) + (slots_b or []))
+    counts = {name: {c: 0 for c in SLOT_DIFF_CATEGORIES} for name in names}
+    for slots in df['slots']:
+        for name, slot in slots.items():
+            if slot['category'] is not None:
+                counts[name][slot['category']] += 1
+
+    return counts
 
 
 def find_current_slot_query(corpus_id, cqp_query, slots, corrections, match_strategy, s):
@@ -482,12 +566,22 @@ class DiffDelta(Schema):
     anchors = List(String(), metadata={'description': 'anchors with different positions'})
 
 
+class SlotDiff(Schema):
+
+    A = List(Integer(), allow_none=True, metadata={'description': 'start and end (inclusive) of the slot in A'})
+    B = List(Integer(), allow_none=True, metadata={'description': 'start and end (inclusive) of the slot in B'})
+    category = String(validate=OneOf(SLOT_DIFF_CATEGORIES), allow_none=True,
+                      metadata={'description': 'null if the slot is defined in neither match'})
+
+
 class DiffLine(Schema):
 
     category = String(validate=OneOf(DIFF_CATEGORIES))
     A = Nested(SlotMatch, allow_none=True)
     B = Nested(SlotMatch, allow_none=True)
     delta = Nested(DiffDelta, allow_none=True)
+    slots = Dict(keys=String(), values=Nested(SlotDiff), required=True, dump_default={},
+                 metadata={'description': 'comparison of each slot (by name)'})
     context = Integer()
     contextend = Integer()
     tokens = List(Dict(keys=String()), required=True, dump_default=[],
@@ -538,6 +632,8 @@ class SlotDiffOut(Schema):
     id1 = Integer()
     id2 = Integer()
     counts = Nested(DiffCounts)
+    counts_slots = Dict(keys=String(), values=Dict(keys=String(), values=Integer()),
+                        metadata={'description': 'number of lines per slot and category'})
     lines = Nested(DiffLine(many=True))
     nr_lines = Integer()
     page_size = Integer()
@@ -808,6 +904,12 @@ def diff(query_data):
     - shifted: overlapping, neither contains the other
     - only_A, only_B: unpaired
 
+    Each line also compares the slots (by name, each resolved with the slot
+    definitions of its own query) within the pair of matches, using the same
+    span categories (without `anchors`) plus
+    - moved: the two spans do not overlap and are not near
+    Slots that are defined in only one match are only_A / only_B.
+
     Only the requested page is lexicalised; all lines are returned if no page_size is given.
 
     """
@@ -824,8 +926,10 @@ def diff(query_data):
     # gather query results and compare
     df = diff_matches(get_slot_query_matches(slot_query_1),
                       get_slot_query_matches(slot_query_2),
-                      query_data['same'], query_data['tolerance'])
+                      query_data['same'], query_data['tolerance'],
+                      slot_query_1.slots, slot_query_2.slots)
     counts = {c: int((df['category'] == c).sum()) for c in DIFF_CATEGORIES}
+    counts_slots = count_slot_categories(df, slot_query_1.slots, slot_query_2.slots)
 
     if query_data['categories']:
         df = df.loc[df['category'].isin(query_data['categories'])]
@@ -838,7 +942,7 @@ def diff(query_data):
         df['concordance'] = lexicalise(df[['context', 'contextend']], cwb_id, p_show)
         for row in df.to_dict('records'):
             line = row['concordance']
-            for key in ['category', 'A', 'B', 'delta']:
+            for key in ['category', 'A', 'B', 'delta', 'slots']:
                 line[key] = row[key]
             line['source'] = {'only_A': 'A', 'only_B': 'B'}.get(row['category'], 'AB')
             lines.append(line)
@@ -847,6 +951,7 @@ def diff(query_data):
         'id1': slot_query_1.id,
         'id2': slot_query_2.id,
         'counts': counts,
+        'counts_slots': counts_slots,
         'lines': lines,
         **pagination
     }), 200
