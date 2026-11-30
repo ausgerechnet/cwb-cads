@@ -1671,6 +1671,13 @@
               }
             ]
           },
+          "slots": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SlotDiff"
+            },
+            "description": "comparison of each slot (by name)",
+            "type": "object"
+          },
           "source": {
             "deprecated": true,
             "description": "deprecated: use category",
@@ -1690,6 +1697,7 @@
           }
         },
         "required": [
+          "slots",
           "structural",
           "tokens"
         ],
@@ -3065,11 +3073,59 @@
         ],
         "type": "object"
       },
+      "SlotDiff": {
+        "additionalProperties": false,
+        "properties": {
+          "A": {
+            "description": "start and end (inclusive) of the slot in A",
+            "items": {
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "B": {
+            "description": "start and end (inclusive) of the slot in B",
+            "items": {
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "category": {
+            "description": "null if the slot is defined in neither match",
+            "enum": [
+              "identical",
+              "near",
+              "extended",
+              "reduced",
+              "shifted",
+              "moved",
+              "only_A",
+              "only_B",
+              null
+            ],
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SlotDiffOut": {
         "additionalProperties": false,
         "properties": {
           "counts": {
             "$ref": "#/components/schemas/DiffCounts"
+          },
+          "counts_slots": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "description": "number of lines per slot and category",
+            "type": "object"
           },
           "id1": {
             "type": "integer"
@@ -3970,7 +4026,7 @@
     },
     "description": "cwb-cads: CWB-based API for Corpus-Assisted Discourse Studies",
     "title": "cwb-cads",
-    "version": "0.3.2.dev5"
+    "version": "0.3.2.dev6"
   },
   "openapi": "3.0.2",
   "paths": {
@@ -14870,7 +14926,7 @@
     },
     "/spheroscope/slot-query/diff": {
       "get": {
-        "description": "Matches of both queries are paired according to `same`; each line is a pair\n(or an unpaired match) with one of the categories\n- identical: same span and anchors\n- anchors: same span, different anchors\n- near: start and end differ by at most `tolerance` tokens\n- extended: B contains A\n- reduced: A contains B\n- shifted: overlapping, neither contains the other\n- only_A, only_B: unpaired\n\nOnly the requested page is lexicalised; all lines are returned if no page_size is given.",
+        "description": "Matches of both queries are paired according to `same`; each line is a pair\n(or an unpaired match) with one of the categories\n- identical: same span and anchors\n- anchors: same span, different anchors\n- near: start and end differ by at most `tolerance` tokens\n- extended: B contains A\n- reduced: A contains B\n- shifted: overlapping, neither contains the other\n- only_A, only_B: unpaired\n\nEach line also compares the slots (by name, each resolved with the slot\ndefinitions of its own query) within the pair of matches, using the same\nspan categories (without `anchors`) plus\n- moved: the two spans do not overlap and are not near\nSlots that are defined in only one match are only_A / only_B.\n\nOnly the requested page is lexicalised; all lines are returned if no page_size is given.",
         "parameters": [
           {
             "description": "page size (all lines if not given)",
