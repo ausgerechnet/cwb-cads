@@ -1,5 +1,5 @@
 semmap @ git+https://github.com/ausgerechnet/semmap@master
-cwb-ccc==0.14.0
+cwb-ccc==0.14.1
 APIFlask==2.1.1
 Flask==3.0.2
 Flask-HTTPAuth==4.8.0

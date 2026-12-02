@@ -58,6 +58,7 @@ def ccc_query(query, return_df=True, propagate_error=False):
         current_app.logger.debug('ccc_query :: querying')
         query.write_content_library()
         matches = corpus.query(cqp_query=query.content_query,
+                               anchors=query.anchors,
                                context_break=query.s,
                                match_strategy=query.match_strategy,
                                propagate_error=True)

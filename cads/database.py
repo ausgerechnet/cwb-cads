@@ -519,6 +519,30 @@ def dependencies_up_to_date(dependencies):
     return True
 
 
+ANCHOR_PATTERN = re.compile(r"@(\d)")
+
+
+def find_anchors(text):
+    """Anchor points (0–9) set in a CQP query or macro body"""
+
+    return {int(a) for a in ANCHOR_PATTERN.findall(text or "")}
+
+
+def macro_anchors(macro, seen=None):
+    """Anchor points set in a macro body, including nested macros (recursively)"""
+
+    seen = set() if seen is None else seen
+    if macro.id in seen:
+        return set()
+    seen.add(macro.id)
+
+    anchors = find_anchors(macro.body)
+    for nm in macro.nested_macro:
+        anchors |= macro_anchors(nm.nested, seen)
+
+    return anchors
+
+
 class Query(db.Model):
     """Query: executed in CQP and dumped to disk
 
@@ -640,6 +664,18 @@ class Query(db.Model):
             content_query = mangle_wordlist_call(content_query, wlc.wordlist, wlc.wordlist.content_name)
 
         return content_query
+
+    @property
+    def anchors(self):
+        """Anchor points set in the query, including the bodies of (nested) macros.
+        ccc only sees the query string, so these have to be passed explicitly."""
+
+        anchors = find_anchors(self.cqp_query)
+        seen = set()
+        for mc in self.macro_calls:
+            anchors |= macro_anchors(mc.macro, seen)
+
+        return sorted(anchors)
 
     @property
     def known_zero_matches(self):
