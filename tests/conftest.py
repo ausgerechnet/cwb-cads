@@ -37,7 +37,11 @@ def request_times():
 
 @pytest.fixture(scope="session")
 def app(request_times):
-    app = create_app()
+    # always TestConfig, independent of CWB_CADS_CONFIG (which defaults to cfg.ProdConfig):
+    # init_db() below drops all tables
+    app = create_app('cfg.TestConfig')
+    if not app.config.get('TESTING'):
+        pytest.exit("tests must run with TESTING = True (cfg.TestConfig): refusing to re-initialise the database")
 
     with app.app_context():
 

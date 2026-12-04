@@ -243,7 +243,7 @@ def test_reimport_library(app):
                 f.write("\nTestnomen\n")
             import_library(tmp_lib, corpus_id=2, username='admin')
         finally:
-            shutil.rmtree("tests/tmp")
+            shutil.rmtree(tmp_lib, ignore_errors=True)
 
         nouns_entity_v2 = latest(WordList, 'nouns_entity')
         assert nouns_entity_v2.version == nouns_entity_v1.version + 1
