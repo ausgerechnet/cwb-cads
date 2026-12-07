@@ -74,7 +74,8 @@ def format_line(line, p_show, s_show):
     contextend = line['contextend']
     structural = dict()
     for s_att in s_show:
-        structural[s_att] = line[s_att]
+        value = line[s_att]
+        structural[s_att] = value.item() if hasattr(value, 'item') else value  # numpy → Python
 
     line = line['dict']
 
@@ -527,6 +528,12 @@ class PaginationIn(Schema):
         String(), required=False, load_default=['word'],
         metadata={'description': 'positional attributes of each token (repeatable; word is always included)'}
     )
+    s_show = List(
+        String(), required=False, load_default=[],
+        metadata={'description': 'structural attributes of each line (repeatable): annotation values '
+                  '(e.g. text_party) or region ids (s-attributes without annotation, e.g. s); '
+                  'taken at the start of the context'}
+    )
 
 
 class SlotConcordanceIn(PaginationIn):
@@ -548,6 +555,11 @@ class SlotDiffIn(PaginationIn):
     categories = List(
         String(validate=OneOf(DIFF_CATEGORIES)), required=False, load_default=None,
         metadata={'description': 'only return lines of these categories (counts are not affected)'}
+    )
+    slot_marks = Boolean(
+        required=False, load_default=False,
+        metadata={'description': 'mark each token with one key for the match span ("match") and one per slot '
+                  '("slot:<name>"): AB (in the span for both queries), A (only for A), B (only for B), O (neither)'}
     )
 
 
@@ -586,8 +598,10 @@ class DiffLine(Schema):
     context = Integer()
     contextend = Integer()
     tokens = List(Dict(keys=String()), required=True, dump_default=[],
-                  metadata={'description': 'cpos and one key per requested p-attribute'})
-    structural = Dict(required=True, dump_default={})
+                  metadata={'description': 'cpos, one key per requested p-attribute, and (with slot_marks) '
+                            '"match" and "slot:<name>" with AB / A / B / O'})
+    structural = Dict(required=True, dump_default={},
+                      metadata={'description': 'one key per requested s-attribute (s_show)'})
     source = String(metadata={'description': 'deprecated: use category', 'deprecated': True})
 
 
@@ -813,6 +827,48 @@ def get_p_show(corpus, p_show):
     return p_show
 
 
+def get_s_show(corpus, s_show):
+    """Returns the requested s-attributes (no duplicates); aborts if the
+    corpus does not have one of them.
+
+    """
+
+    s_show = list(dict.fromkeys(s_show))
+    unknown = [s_att for s_att in s_show if s_att not in corpus.s_atts + corpus.s_annotations]
+    if unknown:
+        abort(400, message=f"corpus {corpus.cwb_id} does not have s-attributes {unknown}")
+
+    return s_show
+
+
+def span_mark(cpos, span_a, span_b):
+    """AB / A / B / O: whether cpos is in span A and/or span B ((start, end) inclusive, or None)"""
+
+    in_a = span_a is not None and span_a[0] <= cpos <= span_a[1]
+    in_b = span_b is not None and span_b[0] <= cpos <= span_b[1]
+
+    return {(True, True): 'AB', (True, False): 'A', (False, True): 'B', (False, False): 'O'}[(in_a, in_b)]
+
+
+def add_slot_marks(tokens, a, b, slots):
+    """Adds one key for the match span ("match") and one per slot ("slot:<name>")
+    to each token of a diff line, with the values AB / A / B / O.
+
+    a, b: match records (or None); slots: comparison of slots (see diff_slots)
+
+    """
+
+    match_a = (a['match'], a['matchend']) if a is not None else None
+    match_b = (b['match'], b['matchend']) if b is not None else None
+    for token in tokens:
+        cpos = token['cpos']
+        token['match'] = span_mark(cpos, match_a, match_b)
+        for name, slot in slots.items():
+            token[f'slot:{name}'] = span_mark(cpos, slot['A'], slot['B'])
+
+    return tokens
+
+
 def get_slot_query_matches(slot_query):
     """Returns the matches of a slot query as a DataFrame with columns
     match, matchend, context, contextend and anchors; aborts if the query
@@ -864,6 +920,7 @@ def concordance(id, query_data):
     slot_query = db.get_or_404(SlotQuery, id)
     random_seed = query_data['random_seed'] if query_data['random_seed'] is not None else slot_query.random_seed
     p_show = get_p_show(slot_query.corpus, query_data['p_show'])
+    s_show = get_s_show(slot_query.corpus, query_data['s_show'])
 
     df = get_slot_query_matches(slot_query)
     anchors = anchor_columns(df)
@@ -873,7 +930,7 @@ def concordance(id, query_data):
     lines = list()
     if len(df) > 0:
         df = df.set_index(['match', 'matchend'], drop=False)
-        df['concordance'] = lexicalise(df[['context', 'contextend']], slot_query.corpus.cwb_id, p_show)
+        df['concordance'] = lexicalise(df[['context', 'contextend']], slot_query.corpus.cwb_id, p_show, s_show)
         for row in df.to_dict('records'):
             line = row['concordance']
             line['meta'] = {str(k): int(row[k]) for k in anchors}
@@ -923,6 +980,7 @@ def diff(query_data):
         abort(400, message="slot queries must be on the same corpus")
     cwb_id = slot_query_1.corpus.cwb_id
     p_show = get_p_show(slot_query_1.corpus, query_data['p_show'])
+    s_show = get_s_show(slot_query_1.corpus, query_data['s_show'])
 
     # gather query results and compare
     df = diff_matches(get_slot_query_matches(slot_query_1),
@@ -940,11 +998,13 @@ def diff(query_data):
     lines = list()
     if len(df) > 0:
         df = df.set_index(['match', 'matchend'], drop=False)
-        df['concordance'] = lexicalise(df[['context', 'contextend']], cwb_id, p_show)
+        df['concordance'] = lexicalise(df[['context', 'contextend']], cwb_id, p_show, s_show)
         for row in df.to_dict('records'):
             line = row['concordance']
             for key in ['category', 'A', 'B', 'delta', 'slots']:
                 line[key] = row[key]
+            if query_data['slot_marks']:
+                add_slot_marks(line['tokens'], row['A'], row['B'], row['slots'])
             line['source'] = {'only_A': 'A', 'only_B': 'B'}.get(row['category'], 'AB')
             lines.append(line)
 

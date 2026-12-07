@@ -651,3 +651,76 @@ def test_query_global_constraint(client, auth):
 
         _, syntax = nr_matches('[lemma="Kanzler"] :: match.')
         assert syntax.status_code == 400
+
+
+def test_query_s_show_and_slot_marks(client, auth):
+
+    slots = [
+        {'slot': 'verb', 'start': '0', 'end': '0'},
+        {'slot': 'rest', 'start': '1', 'end': 'matchend'}
+    ]
+    cqp1 = '"ich|er"%c @0[pos="V.*"]+ @1".*" ".*"'
+    cqp2 = '"ich|wir"%c @0[pos="V.*"] @1".*" ".*"'
+
+    auth_header = auth.login()
+    with client:
+        client.get("/")
+
+        ids = [client.post(url_for('spheroscope.slot_query.create'),
+                           json={'cqp_query': cqp, 'corpus_id': 1, 'slots': slots, 'corrections': []},
+                           headers=auth_header).json['id'] for cqp in [cqp1, cqp2]]
+
+        # s_show: annotation values and region ids; empty by default
+        conc = client.get(url_for('spheroscope.slot_query.concordance', id=ids[0], page_size=5),
+                          headers=auth_header)
+        assert conc.json['lines'][0]['structural'] == {}
+        conc = client.get(url_for('spheroscope.slot_query.concordance', id=ids[0], page_size=5,
+                                  s_show=['text_party', 's']),
+                          headers=auth_header)
+        assert conc.status_code == 200
+        for line in conc.json['lines']:
+            assert set(line['structural']) == {'text_party', 's'}
+            assert isinstance(line['structural']['text_party'], str)
+            assert isinstance(line['structural']['s'], int)
+
+        diff = client.get(url_for('spheroscope.slot_query.diff', id1=ids[0], id2=ids[1], page_size=5,
+                                  s_show=['text_party']),
+                          headers=auth_header)
+        assert diff.status_code == 200
+        assert all(set(line['structural']) == {'text_party'} for line in diff.json['lines'])
+
+        for endpoint, params in [('spheroscope.slot_query.concordance', {'id': ids[0]}),
+                                 ('spheroscope.slot_query.diff', {'id1': ids[0], 'id2': ids[1]})]:
+            r = client.get(url_for(endpoint, s_show=['nonexistent'], **params), headers=auth_header)
+            assert r.status_code == 400
+
+        # slot marks: off by default
+        diff = client.get(url_for('spheroscope.slot_query.diff', id1=ids[0], id2=ids[1]), headers=auth_header)
+        assert all(set(t) == {'cpos', 'word'} for line in diff.json['lines'] for t in line['tokens'])
+
+        diff = client.get(url_for('spheroscope.slot_query.diff', id1=ids[0], id2=ids[1], slot_marks=True),
+                          headers=auth_header)
+        assert diff.status_code == 200
+        lines = diff.json['lines']
+        assert {line['category'] for line in lines} >= {'only_A', 'only_B'}
+
+        def inside(cpos, span):
+            return span is not None and span[0] <= cpos <= span[1]
+
+        for line in lines:
+            match_a = [line['A']['match'], line['A']['matchend']] if line['A'] else None
+            match_b = [line['B']['match'], line['B']['matchend']] if line['B'] else None
+            for token in line['tokens']:
+                assert set(token) == {'cpos', 'word', 'match', 'slot:verb', 'slot:rest'}
+                for key, span_a, span_b in [('match', match_a, match_b)] + \
+                        [(f'slot:{n}', s['A'], s['B']) for n, s in line['slots'].items()]:
+                    expected = {(True, True): 'AB', (True, False): 'A',
+                                (False, True): 'B', (False, False): 'O'}[(inside(token['cpos'], span_a),
+                                                                          inside(token['cpos'], span_b))]
+                    assert token[key] == expected
+            # lines found by one query only use A / O or B / O
+            tags = {t[k] for t in line['tokens'] for k in ['match', 'slot:verb', 'slot:rest']}
+            if line['category'] == 'only_A':
+                assert tags <= {'A', 'O'} and 'A' in tags
+            if line['category'] == 'only_B':
+                assert tags <= {'B', 'O'} and 'B' in tags

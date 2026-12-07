@@ -1,8 +1,10 @@
 from pandas import DataFrame
 
-from cads.spheroscope.slot_query import (categorise_pair, categorise_spans,
+from cads.spheroscope.slot_query import (add_slot_marks, categorise_pair,
+                                         categorise_spans,
                                          count_slot_categories, diff_matches,
-                                         diff_slots, pair_matches, slot_span)
+                                         diff_slots, pair_matches, slot_span,
+                                         span_mark)
 
 
 def matches(spans, anchors=None):
@@ -197,3 +199,33 @@ def test_diff_matches_slots():
 
     # without slots
     assert diff_matches(df_a, df_b)['slots'].to_list() == [{}] * 4
+
+
+def test_span_mark():
+
+    assert span_mark(5, (3, 6), (5, 9)) == 'AB'
+    assert span_mark(3, (3, 6), (5, 9)) == 'A'
+    assert span_mark(9, (3, 6), (5, 9)) == 'B'
+    assert span_mark(10, (3, 6), (5, 9)) == 'O'
+    assert span_mark(4, (3, 6), None) == 'A'
+    assert span_mark(4, None, None) == 'O'
+
+
+def test_add_slot_marks():
+
+    def m(match, matchend, anchors):
+        return {'match': match, 'matchend': matchend, 'anchors': anchors}
+
+    slots = [{'slot': 'verb', 'start': '0', 'end': '0'}, {'slot': 'rest', 'start': '1', 'end': 'matchend'}]
+    a = m(10, 13, {'0': 11, '1': 12})
+    b = m(11, 14, {'0': 11, '1': 13})
+
+    tokens = add_slot_marks([{'cpos': c} for c in range(9, 16)], a, b, diff_slots(a, b, slots, slots))
+    assert [t['match'] for t in tokens] == ['O', 'A', 'AB', 'AB', 'AB', 'B', 'O']
+    assert [t['slot:verb'] for t in tokens] == ['O', 'O', 'AB', 'O', 'O', 'O', 'O']
+    assert [t['slot:rest'] for t in tokens] == ['O', 'O', 'O', 'A', 'AB', 'B', 'O']
+
+    # lines found by one query only: tags A / O
+    tokens = add_slot_marks([{'cpos': c} for c in range(9, 15)], a, None, diff_slots(a, None, slots, slots))
+    assert [t['match'] for t in tokens] == ['O', 'A', 'A', 'A', 'A', 'O']
+    assert [t['slot:rest'] for t in tokens] == ['O', 'O', 'O', 'A', 'A', 'O']

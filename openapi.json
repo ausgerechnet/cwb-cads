@@ -1685,10 +1685,11 @@
           },
           "structural": {
             "additionalProperties": {},
+            "description": "one key per requested s-attribute (s_show)",
             "type": "object"
           },
           "tokens": {
-            "description": "cpos and one key per requested p-attribute",
+            "description": "cpos, one key per requested p-attribute, and (with slot_marks) \"match\" and \"slot:<name>\" with AB / A / B / O",
             "items": {
               "additionalProperties": {},
               "type": "object"
@@ -14995,6 +14996,21 @@
             "style": "form"
           },
           {
+            "description": "structural attributes of each line (repeatable): annotation values (e.g. text_party) or region ids (s-attributes without annotation, e.g. s); taken at the start of the context",
+            "explode": true,
+            "in": "query",
+            "name": "s_show",
+            "required": false,
+            "schema": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
             "in": "query",
             "name": "id1",
             "required": true,
@@ -15061,6 +15077,16 @@
               "type": "array"
             },
             "style": "form"
+          },
+          {
+            "description": "mark each token with one key for the match span (\"match\") and one per slot (\"slot:<name>\"): AB (in the span for both queries), A (only for A), B (only for B), O (neither)",
+            "in": "query",
+            "name": "slot_marks",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -15304,6 +15330,21 @@
               "default": [
                 "word"
               ],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "structural attributes of each line (repeatable): annotation values (e.g. text_party) or region ids (s-attributes without annotation, e.g. s); taken at the start of the context",
+            "explode": true,
+            "in": "query",
+            "name": "s_show",
+            "required": false,
+            "schema": {
+              "default": [],
               "items": {
                 "type": "string"
               },
