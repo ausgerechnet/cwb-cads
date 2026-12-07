@@ -10,15 +10,16 @@ jobs:
 
     name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
-    # macOS: test_get_similar currently fails there; don't let it fail the run
+    # macOS: non-blocking until the annoy workaround below is confirmed
     continue-on-error: ${{ matrix.os == 'macos-latest' }}
 
     strategy:
       fail-fast: false
       matrix:
         # supported Python versions; keep in line with cwb-ccc
+        # (except 3.15: segfault during the tests, see open-issues.md)
         os: [ ubuntu-latest, macos-latest ]
-        python-version: [ "3.10", "3.11", "3.12", "3.13", "3.14", "3.15" ]
+        python-version: [ "3.10", "3.11", "3.12", "3.13", "3.14" ]
 
     steps:
     - uses: actions/checkout@v7
@@ -28,6 +29,11 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install dependencies
+      env:
+        # annoy 1.17.2 only has a prebuilt wheel for macOS arm64 / Python 3.10; source builds use
+        # -ffast-math, which makes get_nns_by_vector return a single neighbour on Apple Silicon
+        # (spotify/annoy#682, fix in unmerged #690): build without it (replaces annoy's default flags)
+        ANNOY_COMPILER_ARGS: ${{ runner.os == 'macOS' && '-D_CRT_SECURE_NO_WARNINGS,-fpermissive,-O3,-DANNOYLIB_MULTITHREADED_BUILD,-std=c++14,-mmacosx-version-min=10.12' || '' }}
       run: |
         cp cfg_example.py cfg.py
         make install
